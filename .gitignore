@@ -1,0 +1,12 @@
+/.local/
+.env
+.env.*
+*.local.yaml
+*.db
+*.db-*
+*.sqlite*
+*.exe
+/bin/
+/frpc.toml
+/spear-server/spear-server
+/spear-exit/spear-exit

@@ -1,0 +1,25 @@
+node_id: "exit-sg-01"
+node_secret: "${SPEAR_NODE_SECRET}"
+ed25519_public_keys:
+  v1: "${SPEAR_ED25519_PUBKEY_BASE64}"
+server:
+  verify_url: "https://spear.asynclab.top/internal/v1/tokens/verify"
+  verify_cache_ttl: 60s
+  fail_open_on_ping_grace: 180s
+frp:
+  bind_addr: "0.0.0.0"
+  bind_port: 7000
+  vhost_http_port: 8080
+  subdomain_host: "spear.asynclab.top"
+  tls_force: true
+  heartbeat_timeout: 90
+  max_pool_count: 5
+policy:
+  single_conn_per_token: true
+  lease_ttl: 90s
+  default_max_proxies: 3
+  allowed_proxy_types: ["http"]
+  reserved_subdomains: ["www", "api", "admin", "aegis", "spear", "mail", "ns1", "ns2", "exit"]
+internal_admin:
+  listen_addr: "127.0.0.1:19001"
+  enable_instant_kick: false

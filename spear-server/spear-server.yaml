@@ -1,0 +1,23 @@
+listen_addr: "127.0.0.1:9090"
+base_url: "https://spear.asynclab.top"
+database: "spear.db"
+admin_subjects: []
+oidc:
+  issuer: "https://aegis.asynclab.top"
+  client_id: "ca268495f2818ef6f115"
+  client_secret: "${SPEAR_OIDC_CLIENT_SECRET}"
+key_id: v1
+ed25519_seed: "${SPEAR_ED25519_SEED}"
+storage_key: "${SPEAR_STORAGE_KEY}"
+client:
+  server_addr: "exit.spear.asynclab.top"
+  server_port: 7000
+  subdomain_host: "spear.asynclab.top"
+  max_proxies: 3
+# Used only when initializing a new database.
+initial_node:
+  id: "exit-sg-01"
+  name: "Singapore"
+  internal_url: "https://exit.spear.asynclab.top"
+  secret: "${SPEAR_NODE_SECRET}"
+  enabled: true

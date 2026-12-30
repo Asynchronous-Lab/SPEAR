@@ -1,0 +1,25 @@
+http://*.spear.asynclab.top {
+	redir https://{host}{uri} 301
+}
+
+*.spear.asynclab.top {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+
+	@admin {
+		host exit.spear.asynclab.top
+		path /internal/v1/revoke
+		method POST
+	}
+	handle @admin {
+		reverse_proxy 127.0.0.1:19001
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up Host {http.request.host}
+			header_up X-Real-IP {http.request.remote.host}
+		}
+	}
+}
