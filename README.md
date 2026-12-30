@@ -1,92 +1,193 @@
 # SPEAR
 
+[![Build and release](https://github.com/Muimi272/SPEAR/actions/workflows/release.yml/badge.svg)](https://github.com/Muimi272/SPEAR/actions/workflows/release.yml)
+
 **Secure Penetration & Encrypted Access Relay** · 安全穿透与加密接入中继
 
-AsyncLab 的 HTTP 内网穿透服务。`spear-server` 管理 AEGIS 登录、凭证、成员配额和出口节点，`spear-exit` 内嵌 frp v0.73.0，在出口校验凭证并转发请求。成员使用官方 frpc。控制台、使用文档、标识和字体均嵌入服务端二进制。
+SPEAR 是一套面向团队内部开发与测试环境的 HTTP 内网穿透服务。它基于 frp v0.73.0 构建，将控制面与数据面分离：`spear-server` 负责 OIDC 登录、凭证、成员配额和出口节点管理，`spear-exit` 在公网出口校验凭证并转发流量，成员直接使用官方 `frpc`。
 
-[使用文档](http://localhost:8080/docs) · [技术架构](docs/spear_architecture_spec.md) · [实施与验收](docs/implementation_plan.md)
+[快速开始](#快速开始) · [生产部署指南](docs/deployment.md) · [系统架构](docs/spear_architecture_spec.md) · [GitHub Releases](https://github.com/Muimi272/SPEAR/releases)
 
-## 本机运行
+## 特性
 
-本工作区的 `.local` 目录已配置本机开发密钥和 AEGIS 回调。下面的命令从仓库根目录执行，适用于 Windows PowerShell。先停止正在运行的对应程序，再覆盖二进制。
+- **OIDC 统一登录**：使用授权码流程、PKCE S256、`state` 和 `nonce`，兼容 AEGIS、Casdoor 等 OIDC 提供方。
+- **控制面与数据面分离**：身份、配额和凭证生命周期由 `spear-server` 管理；出口节点只持有公钥与节点通信密钥。
+- **原生 frpc 接入**：成员无需安装定制客户端，直接使用官方 `frpc` 和控制台生成的 `frpc.toml`。
+- **双层凭证校验**：出口先执行 Ed25519 离线验签，再通过带节点 HMAC 签名的内部 HTTPS 接口复核状态。
+- **受控数据面**：仅允许 HTTP 代理，支持单凭证单连接、代理数量配额、子域名唯一性和保留域名策略。
+- **即时吊销与降级控制**：支持吊销推送、心跳续租和可选即时断连；控制面短暂不可用时按策略处理在线与新建连接。
+- **单二进制交付**：控制台、使用文档、标识和字体均嵌入 `spear-server`，数据库使用内嵌 SQLite，无需独立数据库服务。
 
-```powershell
-go build -o .local/ ./spear-server ./spear-exit
+## 组件
+
+| 组件 | 部署位置 | 职责 |
+| --- | --- | --- |
+| `spear-server` | 控制面 | Web 控制台、OIDC 登录、SQLite、凭证签发与吊销、节点管理、在线核验 |
+| `spear-exit` | 公网出口 | 内嵌 frp 服务端、凭证与域名策略、内存租约、审计、吊销接收 |
+| Caddy | 控制面与出口 | 自动 HTTPS、通配符证书、反向代理 |
+| 官方 `frpc` | 成员设备 | 连接出口并暴露本地 HTTP 服务 |
+
+## 环境要求
+
+- Go **1.26** 或更新版本（从源码构建）
+- 兼容 OpenID Connect 的身份提供方
+- 官方 `frpc` **v0.73.0**
+- 生产环境：Linux、Caddy 2、可解析的公网域名及支持 DNS-01 的 DNS 提供商
+
+普通构建不依赖 CGO，SQLite 驱动已内嵌。运行 `go test -race` 时仍需本机具备支持 CGO 的 C 工具链。
+
+## 快速开始
+
+以下步骤用于本机开发。生产环境请使用[部署指南](docs/deployment.md)。
+
+开发命令适用于 Bash、Zsh 或 WSL；Windows PowerShell 请使用等价的目录创建、复制和环境变量设置命令。
+
+### 1. 准备配置
+
+```sh
+mkdir -p .local
+cp spear-server/spear-server.yaml .local/spear-server.yaml
+cp spear-exit/spear-exit.yaml .local/spear-exit.yaml
 ```
 
-在两个终端分别启动控制面和出口端。
-
-```powershell
-.\.local\spear-server.exe -config .local/spear-server.yaml
-```
-
-```powershell
-.\.local\spear-exit.exe -config .local/spear-exit.yaml
-```
-
-打开 [http://localhost:8080](http://localhost:8080)，选择 AEGIS 登录。以 `my-app` 为例，创建凭证后把下载的 `frpc.toml` 放到 frpc 所在目录。启动本地 HTTP 应用和 frpc，再通过 Host 头访问本机出口。
-
-```powershell
-curl.exe --noproxy "*" -H "Host: my-app.spear.asynclab.top" http://127.0.0.1:18080/
-```
-
-### 从全新检出初始化
-
-使用 Go 1.26。复制两个 YAML 模板到 `.local`，按下表设置开发值。路径相对于启动程序的工作目录。配置中的 `${VARIABLE}` 从进程环境读取。Git 忽略 `.local`，每套环境使用独立密钥。
+将配置调整为本机开发值，并把 OIDC 参数替换为你的开发应用：
 
 | 文件 | 字段 | 本机开发值 |
 | --- | --- | --- |
-| `spear-server/spear-server.yaml` | `listen_addr`、`base_url` | `127.0.0.1:8080`、`http://localhost:8080` |
-| | `database`、`client.server_addr` | `.local/spear.db`、`127.0.0.1` |
-| | `initial_node.internal_url` | `http://127.0.0.1:19001` |
-| `spear-exit/spear-exit.yaml` | `server.verify_url` | `http://127.0.0.1:8080/internal/v1/tokens/verify` |
-| | `frp.bind_addr`、`frp.vhost_http_port` | `127.0.0.1`、`18080` |
-| | `internal_admin.enable_instant_kick` | `true` |
+| `.local/spear-server.yaml` | `listen_addr`、`base_url` | `127.0.0.1:8080`、`http://localhost:8080` |
+|  | `database`、`client.server_addr` | `.local/spear.db`、`127.0.0.1` |
+|  | `initial_node.internal_url` | `http://127.0.0.1:19001` |
+| `.local/spear-exit.yaml` | `server.verify_url` | `http://127.0.0.1:8080/internal/v1/tokens/verify` |
+|  | `frp.bind_addr`、`frp.vhost_http_port` | `127.0.0.1`、`18080` |
+|  | `internal_admin.enable_instant_kick` | `true` |
 
-在控制面可信环境执行一次密钥生成命令，分别保存输出的四个值。
+在 OIDC 身份提供方中登记回调地址 `http://localhost:8080/callback`。
+
+### 2. 生成密钥
 
 ```sh
 go run ./spear-server -keygen
 ```
 
+命令会输出以下四个值。保存输出，并另外准备 OIDC 客户端密钥。
+
 | 环境变量 | 使用方 | 用途 |
 | --- | --- | --- |
-| `SPEAR_OIDC_CLIENT_SECRET` | 控制面 | 由 AEGIS 的 AsyncLab / Spear 应用提供 |
-| `SPEAR_ED25519_SEED` | 控制面 | 32 字节 Ed25519 私钥种子，标准 Base64 |
-| `SPEAR_STORAGE_KEY` | 控制面 | AES-256-GCM 加密数据库中的节点密钥，随数据库单独备份 |
-| `SPEAR_ED25519_PUBKEY_BASE64` | 出口端 | 对应签名公钥，标准 Base64 |
-| `SPEAR_NODE_SECRET` | 对应出口端及控制面初始化 | 节点独享 HMAC 密钥 |
+| `SPEAR_OIDC_CLIENT_SECRET` | `spear-server` | OIDC 客户端密钥 |
+| `SPEAR_ED25519_SEED` | `spear-server` | 32 字节 Ed25519 私钥种子，标准 Base64 |
+| `SPEAR_STORAGE_KEY` | `spear-server` | 加密数据库内节点密钥的 AES-256-GCM 密钥，标准 Base64 |
+| `SPEAR_ED25519_PUBKEY_BASE64` | `spear-exit` | 与签名私钥对应的 Ed25519 公钥，标准 Base64 |
+| `SPEAR_NODE_SECRET` | `spear-exit`、`spear-server` 首次初始化 | 出口节点专用 HMAC 密钥 |
 
-首次初始化 SQLite 时，控制面把 `initial_node` 登记到数据库。后续通过「出口节点」维护资料、启停和轮换密钥。初始化后可以从控制面 YAML 移除 `initial_node` 段。分发新签名公钥时，先把新旧公钥按 `kid` 同时放入各出口的 `ed25519_public_keys`，再切换控制面的 `key_id` 及种子。旧凭证全部过期后可移除旧公钥。
+`.local/`、`.env*`、数据库文件和本地 YAML 已被 Git 忽略，不要将真实密钥提交到仓库。
 
-### 身份和权限
+### 3. 启动服务
 
-控制面从 `https://aegis.asynclab.top` 发现 OIDC 端点，使用授权码、PKCE S256、state 和 nonce。回调由 `base_url` 加 `/callback` 生成。开发使用 `http://localhost:8080/callback`，生产使用 `https://spear.asynclab.top/callback`。另提供 `/auth/callback` 兼容入口。
-
-新用户默认为成员。登录后点击右上角头像复制用户 ID，把需要管理权限的 OIDC `sub` 写入控制面配置的 `admin_subjects` 数组，重启并重新登录生效。本地测试名单由本机配置维护，仓库中的生产模板使用空名单。
-
-会话保存在控制面内存，有效期 12 小时。创建凭证时返回一次明文，SQLite 只记录元数据。当前会话可在创建后 5 分钟内生成一次性下发码，每个码有效 60 秒，兑换、吊销或退出后清除临时配置。控制面重启会结束会话和未完成的下发。
-
-## 生产部署
+在第一个终端设置 `spear-server` 所需环境变量并启动控制面：
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/ ./spear-server ./spear-exit
+export SPEAR_OIDC_CLIENT_SECRET='...'
+export SPEAR_ED25519_SEED='...'
+export SPEAR_STORAGE_KEY='...'
+export SPEAR_NODE_SECRET='...'
+go run ./spear-server -config .local/spear-server.yaml
 ```
 
-1. 使用仓库中两份生产 YAML 模板，按上表分发密钥。控制面运行 `./spear-server -config spear-server.yaml`，出口运行 `./spear-exit -config spear-exit.yaml`。
-2. 将 `spear.asynclab.top` 解析至控制面，将 `*.spear.asynclab.top` 与 `exit.spear.asynclab.top` 解析至出口。frpc 使用 `exit.spear.asynclab.top:7000` 直连，给该记录使用 DNS only。
-3. 控制面使用 [控制面 Caddyfile](spear-server/Caddyfile) 转发至 `127.0.0.1:9090`。出口使用包含 `dns.providers.cloudflare` 的 Caddy 和 [出口 Caddyfile](spear-exit/Caddyfile)。为出口 Caddy 设置具有对应域名 DNS 权限的 `CF_API_TOKEN`，由 DNS-01 申请通配符证书。两端分别运行 `caddy run --config Caddyfile`。
-4. 向公网开放 Caddy 的 TCP 80、443 和出口的 TCP 7000。出口 HTTP 转发端口 8080、管理端口 19001 和随机插件端口监听回环地址。Caddy 将 `POST https://exit.spear.asynclab.top/internal/v1/revoke` 送往管理端口。控制面和出口之间使用按节点签名的 HTTPS 请求，时钟偏差上限为 30 秒。
-5. 登录生产控制台，新建凭证，按 `/docs` 接入一个测试应用并访问域名。吊销后检查出口 JSON 审计事件及路由回收。
-
-默认每个节点独立维护单连接租约与子域名占用。凭证签发默认允许 3 个 HTTP 代理，域名策略由出口执行。心跳间隔 30 秒，租约 90 秒，在线核验缓存 60 秒。控制面短暂不可达时，出口拒绝新登录，已连接的隧道在缓存到期后有 180 秒复核宽限。标准模式通过下一次心跳和超时回收路由，启用 `enable_instant_kick` 后会直接关闭 TCP 连接。
-
-## 验证
+在第二个终端设置出口所需环境变量并启动数据面：
 
 ```sh
+export SPEAR_NODE_SECRET='...'
+export SPEAR_ED25519_PUBKEY_BASE64='...'
+go run ./spear-exit -config .local/spear-exit.yaml
+```
+
+首次启动控制面时会初始化 SQLite，并把 `initial_node` 登记为第一个出口节点。新用户默认为成员；将需要管理权限的 OIDC `sub` 写入 `admin_subjects`，重启控制面并重新登录后生效。
+
+打开 [http://localhost:8080](http://localhost:8080) 登录，创建凭证并下载 `frpc.toml`。启动一个监听本机的 HTTP 服务，再用官方 `frpc v0.73.0` 加载该配置。若本机开发环境不经过 Caddy，可通过 Host 头访问出口：
+
+```sh
+curl --noproxy '*' -H "Host: my-app.spear.asynclab.top" http://127.0.0.1:18080/
+```
+
+## 使用方式
+
+1. 通过已配置的 OIDC 身份提供方登录控制台。
+2. 创建凭证，填写名称、子域名、本地端口和有效期。
+3. 保存仅在创建时展示一次的 `frpc.toml`，使用官方 `frpc` 启动隧道。
+4. 通过 `https://<子域名>.<subdomain_host>` 访问本地 HTTP 服务。
+
+默认限制如下：
+
+- 每份凭证最多同时运行 3 个 HTTP 代理，可在签发配置中调整。
+- 在每个出口节点上，每份凭证默认只允许建立一个客户端连接；多设备使用请分别创建凭证。
+- 子域名长度为 1 位，或 3 至 32 位的小写字母、数字和中间连字符。
+- `www`、`api`、`admin`、`aegis`、`spear`、`mail`、`ns1`、`ns2`、`exit` 为保留子域名。
+- 控制台在部署后提供 `/docs` 使用文档和一次性配置下发命令。
+
+SPEAR 不提供目标应用自身的身份验证。公开地址可被任何知道域名的人访问，请在应用层配置认证和访问控制。
+
+## 配置参考
+
+仓库提供两份配置模板：
+
+- [`spear-server/spear-server.yaml`](spear-server/spear-server.yaml)
+- [`spear-exit/spear-exit.yaml`](spear-exit/spear-exit.yaml)
+
+敏感字段使用 `${VARIABLE}` 语法从进程环境读取；变量缺失时程序会拒绝启动。配置解析启用未知字段检查，拼写错误的键会导致启动失败。配置字段、密钥轮换、服务单元和故障排查见[部署指南](docs/deployment.md)。
+
+## 构建与测试
+
+```sh
+go build -o bin/ ./spear-server ./spear-exit
 go test ./...
 go test -race ./...
 go vet ./...
 ```
 
-竞态检查使用支持 cgo 的本机工具链。Go 测试使用临时数据库和本地 HTTP 服务。应用使用 DM Sans 和 Noto Sans SC 可变字体，授权见 [DM Sans](spear-server/web/LICENSE) 与 [Noto Sans SC](spear-server/web/files/OFL-NotoSansSC.txt)。中文字体按界面用字裁剪，其他字形由设备字体补足。
+Go 测试使用临时 SQLite 数据库和本地 HTTP 服务，不依赖外部数据库。
+
+## 发布
+
+推送到 `main`、面向 `main` 的 Pull Request 或手动运行 GitHub Actions 时，工作流会测试并构建 `spear-server` 与 `spear-exit`。产物覆盖：
+
+- Linux 与 Windows
+- `amd64` 与 `arm64`
+- 每个程序对应的 YAML 配置模板和 `Caddyfile`
+- `SHA256SUMS` 校验文件
+
+推送 `v1.2.3` 形式的标签会创建正式 GitHub Release；推送 `v1.2.3-rc.1` 形式的标签会创建预发行版。
+
+本机可使用 Go 与 Python 3.11 或更新版本生成同一组发布包：
+
+```sh
+python3 scripts/package-release.py bin/release
+cd bin/release
+sha256sum --check SHA256SUMS
+```
+
+Windows 下将 `python3` 替换为 `python`。
+
+## 安全模型
+
+- OIDC 登录使用授权码、PKCE S256、`state` 和 `nonce`；会话仅保存在内存中，默认有效期为 12 小时。
+- 数据库只保存凭证元数据，不保存完整明文凭证；明文仅在创建时返回一次。
+- 出口端先执行 Ed25519 离线验签，再通过节点 HMAC 签名请求复核；内部请求时间偏差上限为 30 秒。
+- 数据面仅接受 HTTP 代理，并限制代理数量、连接数、子域名格式和保留名称。
+- frp 控制与数据连接启用强制 TLS，公网 HTTPS 由 Caddy 终止；控制面与出口之间必须使用 HTTPS。
+- 吊销事件会推送至启用中的出口节点；标准模式通过下一次心跳和超时回收路由，也可启用即时断连。
+
+部署安全清单和密钥管理建议见[部署指南](docs/deployment.md#安全清单)。
+
+## 文档
+
+- [生产部署指南](docs/deployment.md)
+- [系统架构说明](docs/spear_architecture_spec.md)
+- 控制台内置使用文档：部署完成后访问 `/docs`
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
+
+## 第三方许可
+
+界面使用 DM Sans 与 Noto Sans SC 字体，分别遵循 [DM Sans 字体许可](spear-server/web/LICENSE) 和 [Noto Sans SC 字体许可](spear-server/web/files/OFL-NotoSansSC.txt)（SIL Open Font License 1.1）。
